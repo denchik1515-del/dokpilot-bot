@@ -21,12 +21,35 @@ export default {
         "X-DokPilot-Setup-Secret"
       );
 
-      if (
-        !env.DOKPILOT_SETUP_SECRET ||
-        setupSecret !== env.DOKPILOT_SETUP_SECRET
-      ) {
-        return new Response("Forbidden", { status: 403 });
-      }
+      if (!env.DOKPILOT_SETUP_SECRET) {
+
+  return Response.json({
+
+    error: "DOKPILOT_SETUP_SECRET is missing"
+
+  }, { status: 500 });
+
+}
+
+if (!setupSecret) {
+
+  return Response.json({
+
+    error: "Setup header is missing"
+
+  }, { status: 403 });
+
+}
+
+if (setupSecret !== env.DOKPILOT_SETUP_SECRET) {
+
+  return Response.json({
+
+    error: "Setup secret mismatch"
+
+  }, { status: 403 });
+
+}
 
       if (!env.MAX_BOT_TOKEN || !env.MAX_WEBHOOK_SECRET) {
         return Response.json(
