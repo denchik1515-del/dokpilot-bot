@@ -1,6 +1,9 @@
 export default {
   async fetch(request, env) {
-    if (request.method === "GET") {
+    const url = new URL(request.url);
+
+    // Проверка работы Worker
+    if (request.method === "GET" && url.pathname === "/") {
       return Response.json({
         status: "ok",
         service: "DokPilot",
@@ -8,13 +11,77 @@ export default {
       });
     }
 
+    // Защищённая регистрация Webhook в MAX
+    if (url.pathname === "/setup") {
+      if (request.method !== "POST") {
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+
+      const setupSecret = request.headers.get(
+        "X-DokPilot-Setup-Secret"
+      );
+
+      if (
+        !env.DOKPILOT_SETUP_SECRET ||
+        setupSecret !== env.DOKPILOT_SETUP_SECRET
+      ) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      if (!env.MAX_BOT_TOKEN || !env.MAX_WEBHOOK_SECRET) {
+        return Response.json(
+          { error: "Missing Cloudflare secrets" },
+          { status: 500 }
+        );
+      }
+
+      const result = await fetch(
+        "https://platform-api2.max.ru/subscriptions",
+        {
+          method: "POST",
+          headers: {
+            "Authorization": env.MAX_BOT_TOKEN,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            url: "https://dokpilot-bot.denchik1515.workers.dev/",
+            update_types: [
+              "message_created",
+              "bot_started"
+            ],
+            secret: env.MAX_WEBHOOK_SECRET
+          })
+        }
+      );
+
+      const responseText = await result.text();
+
+      let data;
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        data = { response: responseText };
+      }
+
+      return Response.json({
+        http_status: result.status,
+        result: data
+      });
+    }
+
+    // Приём событий MAX
     if (request.method !== "POST") {
       return new Response("Method Not Allowed", { status: 405 });
     }
 
-    const secret = request.headers.get("X-Max-Bot-Api-Secret");
+    const secret = request.headers.get(
+      "X-Max-Bot-Api-Secret"
+    );
 
-    if (!env.MAX_WEBHOOK_SECRET || secret !== env.MAX_WEBHOOK_SECRET) {
+    if (
+      !env.MAX_WEBHOOK_SECRET ||
+      secret !== env.MAX_WEBHOOK_SECRET
+    ) {
       return new Response("Forbidden", { status: 403 });
     }
 
@@ -62,9 +129,7 @@ export default {
           "Authorization": env.MAX_BOT_TOKEN,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({
-          text: answer
-        })
+        body: JSON.stringify({ text: answer })
       }
     );
 
