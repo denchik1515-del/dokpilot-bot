@@ -133,10 +133,32 @@ export default {
       }
     );
 
-    if (!response.ok) {
-      console.log("MAX API error:", response.status);
-    }
+    if (!env.DOKPILOT_SETUP_SECRET) {
 
-    return Response.json({ ok: true });
-  }
-};
+  return Response.json({
+
+    error: "DOKPILOT_SETUP_SECRET is missing"
+
+  }, { status: 500 });
+
+}
+
+if (!setupSecret) {
+
+  return Response.json({
+
+    error: "Setup header is missing"
+
+  }, { status: 403 });
+
+}
+
+if (setupSecret !== env.DOKPILOT_SETUP_SECRET) {
+
+  return Response.json({
+
+    error: "Setup secret mismatch"
+
+  }, { status: 403 });
+
+}
