@@ -1,14 +1,60 @@
+function json(data, status = 200) {
+
+  return Response.json(data, {
+
+    status,
+
+    headers: { "Cache-Control": "no-store" }
+
+  });
+
+}
+
+function html(content) {
+
+  return new Response(content, {
+
+    headers: {
+
+      "Content-Type": "text/html; charset=utf-8",
+
+      "Cache-Control": "no-store"
+
+    }
+
+  });
+
+}
+
+function escapeHtml(value) {
+
+  return String(value).replace(/[&<>"']/g, char => ({
+
+    "&": "&amp;",
+
+    "<": "&lt;",
+
+    ">": "&gt;",
+
+    '"': "&quot;",
+
+    "'": "&#39;"
+
+  })[char]);
+
+}
+
 export default {
 
   async fetch(request, env) {
 
     const url = new URL(request.url);
 
-    // Проверка работы Worker
+    // Проверка Worker
 
     if (request.method === "GET" && url.pathname === "/") {
 
-      return Response.json({
+      return json({
 
         status: "ok",
 
@@ -20,125 +66,235 @@ export default {
 
     }
 
-    // Регистрация Webhook в MAX
+    // Страница регистрации
 
-    if (url.pathname === "/setup") {
+    if (url.pathname === "/register" && request.method === "GET") {
 
-      if (request.method !== "POST") {
+      return html(`<!doctype html>
 
-        return new Response("Method Not Allowed", {
+<html lang="ru">
 
-          status: 405
+<head>
 
-        });
+<meta charset="utf-8">
+
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>DokPilot — регистрация</title>
+
+<style>
+
+body{font-family:Arial,sans-serif;background:#101827;color:white;
+
+padding:25px;max-width:480px;margin:40px auto}
+
+input,button{box-sizing:border-box;width:100%;padding:15px;
+
+margin-top:15px;border-radius:9px;font-size:16px}
+
+input{background:#202d40;color:white;border:1px solid #53647c}
+
+button{background:#2878ed;color:white;border:0;font-weight:bold}
+
+p{color:#b9c6d8;line-height:1.5}
+
+</style>
+
+</head>
+
+<body>
+
+<h2>DokPilot</h2>
+
+<p>Регистрация подключения MAX Webhook.</p>
+
+<form method="POST" action="/register">
+
+<input type="password" name="secret"
+
+placeholder="Setup Secret" required autocomplete="off">
+
+<button type="submit">Зарегистрировать Webhook</button>
+
+</form>
+
+<p>Секрет MAX и токен остаются в Cloudflare.</p>
+
+</body>
+
+</html>`);
+
+    }
+
+    // Регистрация Webhook
+
+    if (url.pathname === "/register" && request.method === "POST") {
+
+      let form;
+
+      try {
+
+        form = await request.formData();
+
+      } catch {
+
+        return json({ error: "Invalid form" }, 400);
 
       }
 
-      const setupSecret = request.headers.get(
-
-        "X-DokPilot-Setup-Secret"
-
-      );
+      const setupSecret = form.get("secret");
 
       if (!env.DOKPILOT_SETUP_SECRET) {
 
-        return Response.json({
+        return json({
 
           error: "DOKPILOT_SETUP_SECRET is missing"
 
-        }, { status: 500 });
+        }, 500);
 
       }
 
-      if (!setupSecret) {
+      if (
 
-        return Response.json({
+        typeof setupSecret !== "string" ||
 
-          error: "Setup header is missing"
+        setupSecret !== env.DOKPILOT_SETUP_SECRET
 
-        }, { status: 403 });
+      ) {
 
-      }
-
-      if (setupSecret !== env.DOKPILOT_SETUP_SECRET) {
-
-        return Response.json({
+        return json({
 
           error: "Setup secret mismatch"
 
-        }, { status: 403 });
+        }, 403);
 
       }
 
       if (!env.MAX_BOT_TOKEN || !env.MAX_WEBHOOK_SECRET) {
 
-        return Response.json({
+        return json({
 
           error: "MAX secrets are missing"
 
-        }, { status: 500 });
+        }, 500);
 
       }
 
-      const result = await fetch(
-
-        "https://platform-api2.max.ru/subscriptions",
-
-        {
-
-          method: "POST",
-
-          headers: {
-
-            "Authorization": env.MAX_BOT_TOKEN,
-
-            "Content-Type": "application/json"
-
-          },
-
-          body: JSON.stringify({
-
-            url: "https://dokpilot-bot.denchik1515.workers.dev/",
-
-            update_types: [
-
-              "message_created",
-
-              "bot_started"
-
-            ],
-
-            secret: env.MAX_WEBHOOK_SECRET
-
-          })
-
-        }
-
-      );
-
-      const responseText = await result.text();
+      let result;
 
       let data;
 
       try {
 
-        data = JSON.parse(responseText);
+        result = await fetch(
 
-      } catch {
+          "https://platform-api2.max.ru/subscriptions",
 
-        data = {
+          {
 
-          response: responseText
+            method: "POST",
 
-        };
+            headers: {
+
+              "Authorization": env.MAX_BOT_TOKEN,
+
+              "Content-Type": "application/json"
+
+            },
+
+            body: JSON.stringify({
+
+              url: "https://dokpilot-bot.denchik1515.workers.dev/",
+
+              update_types: [
+
+                "message_created",
+
+                "bot_started"
+
+              ],
+
+              secret: env.MAX_WEBHOOK_SECRET
+
+            })
+
+          }
+
+        );
+
+        const responseText = await result.text();
+
+        try {
+
+          data = JSON.parse(responseText);
+
+        } catch {
+
+          data = { response: responseText };
+
+        }
+
+      } catch (error) {
+
+        return json({
+
+          error: "MAX API connection failed",
+
+          details: String(error)
+
+        }, 502);
 
       }
 
-      return Response.json({
+      let verification = null;
 
-        http_status: result.status,
+      if (result.ok && data.success === true) {
 
-        result: data
+        try {
+
+          const check = await fetch(
+
+            "https://platform-api2.max.ru/subscriptions",
+
+            {
+
+              headers: {
+
+                "Authorization": env.MAX_BOT_TOKEN
+
+              }
+
+            }
+
+          );
+
+          verification = {
+
+            http_status: check.status,
+
+            result: await check.json()
+
+          };
+
+        } catch {
+
+          verification = {
+
+            error: "Could not verify subscription"
+
+          };
+
+        }
+
+      }
+
+      return json({
+
+        registration_http_status: result.status,
+
+        registration: data,
+
+        verification: verification
 
       });
 
@@ -178,16 +334,6 @@ export default {
 
     }
 
-    if (!env.MAX_BOT_TOKEN) {
-
-      return Response.json({
-
-        error: "MAX_BOT_TOKEN is missing"
-
-      }, { status: 500 });
-
-    }
-
     let update;
 
     try {
@@ -204,17 +350,23 @@ export default {
 
     }
 
-    const updateType = update.update_type;
+    if (!env.MAX_BOT_TOKEN) {
 
-    let chatId;
+      return json({ error: "MAX_BOT_TOKEN is missing" }, 500);
 
-    let text = "";
+    }
 
-    if (updateType === "bot_started") {
+    let recipientId;
 
-      chatId = update.chat_id;
+    let recipientType = "chat_id";
 
-      text =
+    let reply = "";
+
+    if (update.update_type === "bot_started") {
+
+      recipientId = update.chat_id;
+
+      reply =
 
         "Добро пожаловать в DokPilot!\n\n" +
 
@@ -226,27 +378,51 @@ export default {
 
     }
 
-    if (updateType === "message_created") {
+    if (update.update_type === "message_created") {
 
       const message = update.message;
 
-      chatId = message?.recipient?.chat_id;
+      if (message?.sender?.is_bot) {
 
-      text = message?.body?.text
+        return json({ ok: true });
+
+      }
+
+      const recipient = message?.recipient;
+
+      if (
+
+        recipient?.chat_type === "dialog" &&
+
+        recipient?.user_id
+
+      ) {
+
+        recipientId = recipient.user_id;
+
+        recipientType = "user_id";
+
+      } else {
+
+        recipientId = recipient?.chat_id;
+
+      }
+
+      const incoming = message?.body?.text
 
         ?.trim()
 
         ?.toLowerCase();
 
-      if (!text) {
+      if (!incoming) {
 
-        return Response.json({ ok: true });
+        return json({ ok: true });
 
       }
 
-      if (text === "/start" || text === "start") {
+      if (incoming === "/start" || incoming === "start") {
 
-        text =
+        reply =
 
           "Добро пожаловать в DokPilot!\n\n" +
 
@@ -258,13 +434,13 @@ export default {
 
       } else if (
 
-        text === "/status" ||
+        incoming === "/status" ||
 
-        text === "status"
+        incoming === "status"
 
       ) {
 
-        text =
+        reply =
 
           "DokPilot: Worker работает.\n" +
 
@@ -274,7 +450,7 @@ export default {
 
       } else {
 
-        text =
+        reply =
 
           "Команда пока не распознана.\n" +
 
@@ -284,21 +460,23 @@ export default {
 
     }
 
-    if (!chatId || !text) {
+    if (!recipientId || !reply) {
 
-      return Response.json({ ok: true });
+      return json({ ok: true });
 
     }
 
-    // Отправка ответа в MAX
+    const apiUrl = new URL(
 
-    const response = await fetch(
+      "https://platform-api2.max.ru/messages"
 
-      "https://platform-api2.max.ru/messages?chat_id=" +
+    );
 
-        encodeURIComponent(chatId),
+    apiUrl.searchParams.set(recipientType, String(recipientId));
 
-      {
+    try {
+
+      const response = await fetch(apiUrl, {
 
         method: "POST",
 
@@ -312,29 +490,33 @@ export default {
 
         body: JSON.stringify({
 
-          text: text
+          text: reply
 
         })
 
+      });
+
+      if (!response.ok) {
+
+        console.log(
+
+          "MAX API error:",
+
+          response.status,
+
+          await response.text()
+
+        );
+
       }
 
-    );
+    } catch (error) {
 
-    if (!response.ok) {
-
-      console.log(
-
-        "MAX API error:",
-
-        response.status,
-
-        await response.text()
-
-      );
+      console.log("MAX send error:", String(error));
 
     }
 
-    return Response.json({ ok: true });
+    return json({ ok: true });
 
   }
 
