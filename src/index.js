@@ -1,3 +1,5 @@
+// ---------- Вспомогательные функции ----------
+
 function json(data, status = 200) {
   return Response.json(data, {
     status,
@@ -14,12 +16,217 @@ function html(content) {
   });
 }
 
+async function safeEqual(a, b) {
+  const enc = new TextEncoder();
+  const x = enc.encode(String(a ?? ""));
+  const y = enc.encode(String(b ?? ""));
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+function parseIds(value) {
+  return new Set(
+    String(value || "")
+      .split(/[\s,;]+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+  );
+}
+
+const TZ = "Asia/Yekaterinburg"; // УФА_РФЦ
+
+function fmtTime(ms) {
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TZ,
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(ms));
+}
+
+function cutoffKey(v) {
+  if (v == null || v === "") return Number.POSITIVE_INFINITY;
+  if (typeof v === "number") return v;
+  if (/^\d{12,13}$/.test(String(v))) return Number(v);
+  const t = Date.parse(String(v));
+  return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+}
+
+function fmtCutoff(v) {
+  if (v == null || v === "") return "без Cutoff";
+  const k = cutoffKey(v);
+  if (Number.isFinite(k)) return fmtTime(k);
+  return String(v);
+}
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function groupBy(rows, keyFn) {
+  const map = new Map();
+  for (const row of rows) {
+    const key = keyFn(row);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  return map;
+}
+
+function ageText(ms) {
+  if (!ms) return "время загрузки неизвестно";
+  const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  const stale = mins > 30 ? " ⚠ данные устарели" : "";
+  return `данные на ${fmtTime(ms)} (${mins} мин назад)${stale}`;
+}
+
+// ---------- Формирование ответов ----------
+
+function pickingText(block) {
+  const rows = block?.rows;
+  if (!Array.isArray(rows) || !rows.length) {
+    return "Данных по подбору пока нет. Обновите данные в расширении DokPilot.";
+  }
+
+  const lines = [`Подбор, УФА_РФЦ — ${ageText(block.loaded_at)}`, ""];
+
+  let q = 0, w = 0, d = 0;
+  for (const r of rows) {
+    q += num(r["В очереди, шт"]);
+    w += num(r["В работе, шт"]);
+    d += num(r["Выполнено, шт"]);
+  }
+  lines.push(`Итого: в работе ${w} шт, в очереди ${q} шт, выполнено ${d} шт`, "");
+
+  const byCutoff = groupBy(rows, r => String(r["CutOff"] ?? ""));
+  const keys = [...byCutoff.keys()].sort(
+    (a, b) => cutoffKey(a) - cutoffKey(b)
+  );
+
+  for (const key of keys) {
+    lines.push(`Cutoff ${fmtCutoff(key === "" ? null : key)}`);
+    for (const r of byCutoff.get(key)) {
+      let line =
+        `• ${r["Метод сортировки"] ?? "Метод не указан"}: ` +
+        `в работе ${num(r["В работе, задач"])} зад. / ${num(r["В работе, шт"])} шт, ` +
+        `очередь ${num(r["В очереди, задач"])} зад. / ${num(r["В очереди, шт"])} шт`;
+      const done = num(r["Выполнено, шт"]);
+      if (done) line += `, выполнено ${done} шт`;
+      const backlog = num(r["Бэклог, шт"]);
+      if (backlog) line += `, бэклог ${backlog} шт`;
+      lines.push(line);
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n").trim();
+}
+
+function taresText(block) {
+  const rows = block?.rows;
+  if (!Array.isArray(rows) || !rows.length) {
+    return "Данных по зависшим таре пока нет. Обновите данные в расширении DokPilot.";
+  }
+
+  const lines = [`Зависшие тары, УФА_РФЦ — ${ageText(block.loaded_at)}`, ""];
+
+  const byGroup = groupBy(rows, r => String(r["Группа"] ?? "Без группы"));
+
+  for (const [group, items] of byGroup) {
+    let boxes = 0, pieces = 0;
+    for (const r of items) {
+      boxes += num(r["Кол-во тар"]);
+      pieces += num(r["Кол-во штук"]);
+    }
+    lines.push(`${group}: ${boxes} тар, ${pieces} шт`);
+
+    const byCutoff = groupBy(items, r => String(r["CutOff"] ?? ""));
+    const keys = [...byCutoff.keys()].sort(
+      (a, b) => cutoffKey(a) - cutoffKey(b)
+    );
+
+    for (const key of keys) {
+      lines.push(`  Cutoff ${fmtCutoff(key === "" ? null : key)}`);
+      for (const r of byCutoff.get(key)) {
+        lines.push(
+          `  • ${r["Метод сортировки"] ?? "Метод не указан"}: ` +
+          `${num(r["Кол-во тар"])} тар, ${num(r["Кол-во штук"])} шт`
+        );
+      }
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n").trim();
+}
+
+const WELCOME =
+  "Добро пожаловать в DokPilot!\n\n" +
+  "Система оперативного контроля участка сортировки.\n\n" +
+  "Команды:\n" +
+  "/status — состояние системы\n" +
+  "/picking — подбор по методам и Cutoff\n" +
+  "/tares — зависшие тары\n" +
+  "/id — ваш идентификатор в MAX";
+
+// ---------- Отправка сообщений ----------
+
+function chunkText(text, limit = 3500) {
+  const parts = [];
+  let current = "";
+  for (const line of text.split("\n")) {
+    if ((current + "\n" + line).length > limit && current) {
+      parts.push(current);
+      current = line;
+    } else {
+      current = current ? current + "\n" + line : line;
+    }
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+async function sendMessage(env, api, recipientType, recipientId, text) {
+  for (const part of chunkText(text)) {
+    const apiUrl = new URL(`${api}/messages`);
+    apiUrl.searchParams.set(recipientType, String(recipientId));
+
+    try {
+      const response = await fetch(apiUrl, {
+        method: "POST",
+        headers: {
+          "Authorization": env.MAX_BOT_TOKEN,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ text: part })
+      });
+
+      if (!response.ok) {
+        console.log(
+          "MAX API error:",
+          response.status,
+          await response.text()
+        );
+        return;
+      }
+    } catch (error) {
+      console.log("MAX send error:", String(error));
+      return;
+    }
+  }
+}
+
+// ---------- Worker ----------
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Базовый адрес MAX API. Можно переопределить переменной MAX_API_BASE
-    // (например, адрес прокси), по умолчанию — прежний адрес.
+    // Базовый адрес MAX API (по умолчанию — прежний).
     const API = (env.MAX_API_BASE || "https://platform-api2.max.ru")
       .replace(/\/+$/, "");
 
@@ -50,6 +257,76 @@ export default {
         }
       }
       return json(out);
+    }
+
+    // Приём сводки от расширения DokPilot
+    if (url.pathname === "/ingest" && request.method === "POST") {
+      if (!env.DOKPILOT_INGEST_SECRET || !env.DOKPILOT_KV) {
+        return json({ error: "Ingest is not configured" }, 500);
+      }
+
+      const auth = request.headers.get("Authorization") || "";
+      const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+
+      if (!(await safeEqual(token, env.DOKPILOT_INGEST_SECRET))) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      const length = Number(request.headers.get("Content-Length") || 0);
+      if (length > 1_000_000) {
+        return json({ error: "Payload too large" }, 413);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: "Invalid JSON" }, 400);
+      }
+
+      const cleanRows = value =>
+        Array.isArray(value) ? value.slice(0, 2000) : null;
+
+      const record = {
+        received_at: Date.now(),
+        picking: null,
+        tares: null
+      };
+
+      const pickingRows = cleanRows(body?.picking?.rows);
+      if (pickingRows) {
+        record.picking = {
+          loaded_at: Number(body.picking.loadedAt) || Date.now(),
+          rows: pickingRows
+        };
+      }
+
+      const taresRows = cleanRows(body?.tares?.rows);
+      if (taresRows) {
+        record.tares = {
+          loaded_at: Number(body.tares.loadedAt) || Date.now(),
+          rows: taresRows
+        };
+      }
+
+      if (!record.picking && !record.tares) {
+        return json({ error: "No picking or tares rows" }, 400);
+      }
+
+      // Не затираем блок, который в этой отправке не пришёл
+      const previous = await env.DOKPILOT_KV.get("latest", "json");
+      if (previous) {
+        record.picking = record.picking || previous.picking || null;
+        record.tares = record.tares || previous.tares || null;
+      }
+
+      await env.DOKPILOT_KV.put("latest", JSON.stringify(record));
+
+      return json({
+        ok: true,
+        picking_rows: record.picking?.rows.length ?? 0,
+        tares_rows: record.tares?.rows.length ?? 0
+      });
     }
 
     // Страница регистрации
@@ -101,7 +378,7 @@ placeholder="Setup Secret" required autocomplete="off">
 
       if (
         typeof setupSecret !== "string" ||
-        setupSecret !== env.DOKPILOT_SETUP_SECRET
+        !(await safeEqual(setupSecret, env.DOKPILOT_SETUP_SECRET))
       ) {
         return json({ error: "Setup secret mismatch" }, 403);
       }
@@ -172,7 +449,10 @@ placeholder="Setup Secret" required autocomplete="off">
 
     const secret = request.headers.get("X-Max-Bot-Api-Secret");
 
-    if (!env.MAX_WEBHOOK_SECRET || secret !== env.MAX_WEBHOOK_SECRET) {
+    if (
+      !env.MAX_WEBHOOK_SECRET ||
+      !(await safeEqual(secret, env.MAX_WEBHOOK_SECRET))
+    ) {
       return new Response("Forbidden", { status: 403 });
     }
 
@@ -194,12 +474,7 @@ placeholder="Setup Secret" required autocomplete="off">
 
     if (update.update_type === "bot_started") {
       recipientId = update.chat_id;
-
-      reply =
-        "Добро пожаловать в DokPilot!\n\n" +
-        "Система оперативного контроля участка сортировки.\n\n" +
-        "Команды:\n" +
-        "/status — состояние системы";
+      reply = WELCOME;
     }
 
     if (update.update_type === "message_created") {
@@ -211,7 +486,7 @@ placeholder="Setup Secret" required autocomplete="off">
 
       const recipient = message?.recipient;
 
-      // В диалоге с ботом надёжнее отвечать в чат (chat_id);
+      // В диалоге с ботом отвечаем в чат (chat_id);
       // если его нет — пишем отправителю по user_id.
       if (recipient?.chat_id) {
         recipientId = recipient.chat_id;
@@ -221,15 +496,9 @@ placeholder="Setup Secret" required autocomplete="off">
         recipientType = "user_id";
       }
 
-      console.log(
-        "message_created:",
-        JSON.stringify({
-          chat_type: recipient?.chat_type,
-          has_chat_id: Boolean(recipient?.chat_id),
-          has_recipient_user_id: Boolean(recipient?.user_id),
-          has_sender_user_id: Boolean(message?.sender?.user_id)
-        })
-      );
+      const senderId = message?.sender?.user_id;
+      const allowed = parseIds(env.ALLOWED_USER_IDS);
+      const isAllowed = senderId != null && allowed.has(String(senderId));
 
       const incoming = message?.body?.text?.trim()?.toLowerCase();
 
@@ -237,21 +506,41 @@ placeholder="Setup Secret" required autocomplete="off">
         return json({ ok: true });
       }
 
-      if (incoming === "/start" || incoming === "start") {
-        reply =
-          "Добро пожаловать в DokPilot!\n\n" +
-          "Система оперативного контроля участка сортировки.\n\n" +
-          "Команды:\n" +
-          "/status — состояние системы";
-      } else if (incoming === "/status" || incoming === "status") {
+      const command = incoming.replace(/^\//, "").split(/[\s@]/)[0];
+
+      if (command === "start") {
+        reply = WELCOME;
+      } else if (command === "id") {
+        reply = `Ваш идентификатор в MAX: ${senderId ?? "не определён"}`;
+      } else if (command === "status") {
         reply =
           "DokPilot: Worker работает.\n" +
-          "Связь с MAX API активна.\n" +
-          "Подключение данных WMS ещё не настроено.";
+          "Связь с MAX API активна.";
+
+        if (isAllowed && env.DOKPILOT_KV) {
+          const data = await env.DOKPILOT_KV.get("latest", "json");
+          reply += data
+            ? `\nПодбор: ${data.picking ? ageText(data.picking.loaded_at) : "нет данных"}` +
+              `\nТары: ${data.tares ? ageText(data.tares.loaded_at) : "нет данных"}`
+            : "\nДанные от расширения ещё не поступали.";
+        }
+      } else if (command === "picking" || command === "tares") {
+        if (!isAllowed) {
+          reply =
+            "Нет доступа. Отправьте команду /id и передайте " +
+            "полученный номер администратору бота.";
+        } else if (!env.DOKPILOT_KV) {
+          reply = "Хранилище данных не подключено.";
+        } else {
+          const data = await env.DOKPILOT_KV.get("latest", "json");
+          reply = command === "picking"
+            ? pickingText(data?.picking)
+            : taresText(data?.tares);
+        }
       } else {
         reply =
           "Команда пока не распознана.\n" +
-          "Используйте /start или /status.";
+          "Доступно: /status, /picking, /tares, /id.";
       }
     }
 
@@ -259,30 +548,8 @@ placeholder="Setup Secret" required autocomplete="off">
       return json({ ok: true });
     }
 
-    const apiUrl = new URL(`${API}/messages`);
-    apiUrl.searchParams.set(recipientType, String(recipientId));
-
-    try {
-      const response = await fetch(apiUrl, {
-        method: "POST",
-        headers: {
-          "Authorization": env.MAX_BOT_TOKEN,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ text: reply })
-      });
-
-      if (!response.ok) {
-        console.log(
-          "MAX API error:",
-          response.status,
-          await response.text()
-        );
-      }
-    } catch (error) {
-      console.log("MAX send error:", String(error));
-    }
+    await sendMessage(env, API, recipientType, recipientId, reply);
 
     return json({ ok: true });
   }
-};
+ };
