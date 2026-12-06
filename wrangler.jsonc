@@ -1,6 +1,8 @@
-
 {
   "name": "dokpilot-bot",
   "main": "src/index.js",
-  "compatibility_date": "2025-12-01"
+  "compatibility_date": "2025-12-01",
+  "vars": {
+    "MAX_API_BASE": "https://platform-api.max.ru"
+  }
 }
