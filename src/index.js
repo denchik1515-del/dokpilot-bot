@@ -211,12 +211,25 @@ placeholder="Setup Secret" required autocomplete="off">
 
       const recipient = message?.recipient;
 
-      if (recipient?.chat_type === "dialog" && recipient?.user_id) {
-        recipientId = recipient.user_id;
+      // В диалоге с ботом надёжнее отвечать в чат (chat_id);
+      // если его нет — пишем отправителю по user_id.
+      if (recipient?.chat_id) {
+        recipientId = recipient.chat_id;
+        recipientType = "chat_id";
+      } else if (message?.sender?.user_id) {
+        recipientId = message.sender.user_id;
         recipientType = "user_id";
-      } else {
-        recipientId = recipient?.chat_id;
       }
+
+      console.log(
+        "message_created:",
+        JSON.stringify({
+          chat_type: recipient?.chat_type,
+          has_chat_id: Boolean(recipient?.chat_id),
+          has_recipient_user_id: Boolean(recipient?.user_id),
+          has_sender_user_id: Boolean(message?.sender?.user_id)
+        })
+      );
 
       const incoming = message?.body?.text?.trim()?.toLowerCase();
 
