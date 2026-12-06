@@ -67,6 +67,14 @@ function num(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
+function taras(n) {
+  n = Math.round(num(n));
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return `${n} тара`;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} тары`;
+  return `${n} тар`;
+}
+
 function groupBy(rows, keyFn) {
   const map = new Map();
   for (const row of rows) {
@@ -142,7 +150,7 @@ function taresText(block) {
       boxes += num(r["Кол-во тар"]);
       pieces += num(r["Кол-во штук"]);
     }
-    lines.push(`${group}: ${boxes} тар, ${pieces} шт`);
+    lines.push(`${group}: ${taras(boxes)}, ${pieces} шт`);
 
     const byCutoff = groupBy(items, r => String(r["CutOff"] ?? ""));
     const keys = [...byCutoff.keys()].sort(
@@ -154,7 +162,7 @@ function taresText(block) {
       for (const r of byCutoff.get(key)) {
         lines.push(
           `  • ${r["Метод сортировки"] ?? "Метод не указан"}: ` +
-          `${num(r["Кол-во тар"])} тар, ${num(r["Кол-во штук"])} шт`
+          `${taras(r["Кол-во тар"])}, ${num(r["Кол-во штук"])} шт`
         );
       }
     }
@@ -191,6 +199,7 @@ function chunkText(text, limit = 3500) {
 }
 
 async function sendMessage(env, api, recipientType, recipientId, text) {
+  let ok = true;
   for (const part of chunkText(text)) {
     const apiUrl = new URL(`${api}/messages`);
     apiUrl.searchParams.set(recipientType, String(recipientId));
@@ -211,13 +220,98 @@ async function sendMessage(env, api, recipientType, recipientId, text) {
           response.status,
           await response.text()
         );
-        return;
+        return false;
       }
     } catch (error) {
       console.log("MAX send error:", String(error));
-      return;
+      return false;
     }
   }
+  return ok;
+}
+
+// ---------- Оповещения по зависшим таре ----------
+
+const ALERT_REPEAT_MS = 30 * 60 * 1000;
+
+function alertLine(a) {
+  const where = `${a.group || "Тары"}, Cutoff ${fmtCutoff(a.cutoff)}`;
+  const what = `${a.method || "Метод не указан"} — ${taras(a.count)}`;
+  const mins = Math.round(num(a.minutes));
+  if (a.kind === "close") {
+    const left = mins >= 0
+      ? `до закрытия ${mins} мин`
+      : `закрытие просрочено на ${-mins} мин`;
+    return `• ${where}: ${what}, ${left}`;
+  }
+  return `• ${where}: ${what}, висят ${mins} мин с момента сброса`;
+}
+
+async function processAlerts(env, api, alerts) {
+  const recipients = [...parseIds(env.ALLOWED_USER_IDS)];
+  const previous = (await env.DOKPILOT_KV.get("alerts_state", "json")) || {};
+  const now = Date.now();
+  const nextState = {};
+  const toSend = [];
+
+  for (const a of alerts.slice(0, 200)) {
+    if (!a || (a.kind !== "close" && a.kind !== "hang")) continue;
+
+    const key = [a.kind, a.group, a.cutoff, a.method]
+      .map(x => String(x ?? ""))
+      .join("|");
+    const count = num(a.count);
+    const prev = previous[key];
+
+    const resend =
+      !prev ||
+      now - prev.sent_at >= ALERT_REPEAT_MS ||
+      count > prev.count;
+
+    if (resend) {
+      toSend.push({ key, count, alert: a });
+    } else {
+      nextState[key] = prev;
+    }
+  }
+
+  let sentOk = false;
+
+  if (toSend.length && recipients.length) {
+    const close = toSend
+      .filter(x => x.alert.kind === "close")
+      .sort((x, y) => num(x.alert.minutes) - num(y.alert.minutes));
+    const hang = toSend
+      .filter(x => x.alert.kind === "hang")
+      .sort((x, y) => num(y.alert.minutes) - num(x.alert.minutes));
+
+    const text =
+      "⚠ Зависшие тары: превышен порог\n\n" +
+      [...close, ...hang].map(x => alertLine(x.alert)).join("\n");
+
+    for (const id of recipients) {
+      if (await sendMessage(env, api, "user_id", id, text)) {
+        sentOk = true;
+      }
+    }
+  }
+
+  // Если отправить не удалось, не помечаем как отправленное — повторим в следующий раз
+  if (sentOk) {
+    for (const x of toSend) {
+      nextState[x.key] = { sent_at: now, count: x.count };
+    }
+  }
+
+  await env.DOKPILOT_KV.put("alerts_state", JSON.stringify(nextState), {
+    expirationTtl: 86400
+  });
+
+  return {
+    active: alerts.length,
+    sent: sentOk ? toSend.length : 0,
+    recipients: recipients.length
+  };
 }
 
 // ---------- Worker ----------
@@ -322,10 +416,17 @@ export default {
 
       await env.DOKPILOT_KV.put("latest", JSON.stringify(record));
 
+      // Оповещения считаем только если в этой отправке были свежие данные по таре
+      let alertsResult = null;
+      if (taresRows && Array.isArray(body.alerts)) {
+        alertsResult = await processAlerts(env, API, body.alerts);
+      }
+
       return json({
         ok: true,
         picking_rows: record.picking?.rows.length ?? 0,
-        tares_rows: record.tares?.rows.length ?? 0
+        tares_rows: record.tares?.rows.length ?? 0,
+        alerts: alertsResult
       });
     }
 
@@ -552,4 +653,4 @@ placeholder="Setup Secret" required autocomplete="off">
 
     return json({ ok: true });
   }
- };
+};
