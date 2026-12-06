@@ -4,5 +4,11 @@
   "compatibility_date": "2025-12-01",
   "vars": {
     "MAX_API_BASE": "https://platform-api.max.ru"
-  }
+  },
+  "kv_namespaces": [
+    {
+      "binding": "DOKPILOT_KV",
+      "id": "ed43c2b51eb64a18ae657849c38fe70b"
+    }
+  ]
 }
