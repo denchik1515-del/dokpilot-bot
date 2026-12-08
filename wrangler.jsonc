@@ -10,5 +10,8 @@
       "binding": "DOKPILOT_KV",
       "id": "ed43c2b51eb64a18ae657849c38fe70b"
     }
+  ],
+  "routes": [
+    { "pattern": "bot.dok-pilot.online", "custom_domain": true }
   ]
 }
